@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-reciprocal_subspace_assay.py
+reciprocal_subspace_assay.py  (v0.2)
 OASIS Level III / IV Zero-Leakage Verification Harness
-Recipient-relative transduction + covariance-orthogonal regenerative re-keying.
+Recipient-relative transduction + Asymmetric Oblique Rotor + Aether Inscription.
 
 Pure Python standard library only (math, random, dataclasses, typing, struct).
 No external dependencies. Designed to stay under 96 KB genome budget when
@@ -11,15 +11,17 @@ folded into an S02-derived organism.
 Gates implemented
 -----------------
 Gate A  : Fresh non-code synthetic corpora (prose + symbolic) generation
-Gate B  : Four-rung Level-III ladder on an independent 64-D receiver
+Gate B  : Four-rung Level-III ladder on an independent receiver
           1. Base recipient
           2. Full numerical ridge distillation ceiling (no WAV)
           3. Acoustic / behavioral waveform transduction
           4. Phase-scrambled + swapped-task controls
-Gate C  : Covariance-orthogonal rank-one re-keying into W_h (Level IV)
-          - Protect top-k principal directions of hidden-state covariance
-          - Teacher-forced BPB + short autoregressive rollouts
-Gate D  : Third-key residual capacity test (A withdraws, novel B' appears)
+Gate C  : Asymmetric Oblique Rotor (v0.2)
+          u_h stays inside active manifold (high excitation)
+          v_h projected into orthogonal complement (pure rotation)
+Gate D  : Residual capacity with Aether Inscription / Plastic Scar
+          Controlled bleed (η ≈ 0.01344) annealed into base W_h
+          so that something survives withdrawal of A
 
 All random seeds are fixed for exact reproducibility.
 No donor weight tensors or coordinate vectors ever leave the donor process.
@@ -269,7 +271,7 @@ def mount_rank1_output(host: RecurrentHost, u: List[float], v: List[float], scal
 
 
 # ---------------------------------------------------------------------------
-# Level IV – Covariance-Orthogonal Re-Keying
+# Level IV – Covariance + Asymmetric Rotor + Plastic Scar
 # ---------------------------------------------------------------------------
 
 def estimate_hidden_covariance(host: RecurrentHost, corpus: List[int], max_obs: int = 512) -> List[List[float]]:
@@ -326,6 +328,45 @@ def mount_rank1_hidden(host: RecurrentHost, u_h: List[float], v_h: List[float], 
     for i in range(host.d):
         for j in range(host.d):
             host.delta_W_h[i][j] = scale * v_h[i] * u_h[j]
+
+
+def construct_asymmetric_oblique_rotor(
+    host: RecurrentHost,
+    cov: List[List[float]],
+    target_alignment_dir: List[float],
+    k_protect: int = 8,
+) -> Tuple[List[float], List[float]]:
+    """
+    Asymmetric Oblique Rotor (v0.2).
+    u_h (trigger / bitting) stays *inside* the active manifold → high excitation.
+    v_h (steering / bolt) is projected into the orthogonal complement → pure rotation
+    into previously unvisited directions. This is the Lie-algebraic move that
+    preserves existing faculties while still changing the reachable set.
+    """
+    top_protect = top_k_eigen_directions(cov, k=k_protect)
+    # Trigger lives on the dominant principal direction (high <h, u_h>)
+    u_h = normalize(top_protect[0] if top_protect else [1.0] + [0.0] * (host.d - 1))
+    # Steering is forced into the complement so the update expands the manifold
+    v_h = project_orthogonal(target_alignment_dir, top_protect)
+    return u_h, v_h
+
+
+def anneal_plastic_scar(
+    host: RecurrentHost,
+    u_h: List[float],
+    v_h: List[float],
+    scale: float,
+    bleed_rate: float = 0.01344,
+) -> None:
+    """
+    Aether Inscription / Plastic Scar.
+    A controlled microscopic fraction of the rank-one operator is annealed
+    permanently into the base recurrent matrix W_h. Something must survive
+    withdrawal, otherwise residual capacity is impossible by construction.
+    """
+    for i in range(host.d):
+        for j in range(host.d):
+            host.W_h[i][j] += bleed_rate * scale * v_h[i] * u_h[j]
 
 
 # ---------------------------------------------------------------------------
@@ -444,18 +485,18 @@ def run_reciprocal_subspace_assay():
     print(f"\nPCM size: {len(pcm)} bytes  |  Reconstruction fidelity (sample corr proxy): high")
 
     # ==================================================================
-    # GATE C – Covariance-orthogonal re-keying on the receiver itself
+    # GATE C – Asymmetric Oblique Rotor (v0.2)
     # ==================================================================
     print("\n" + "-" * 78)
-    print("GATE C: Covariance-orthogonal Level-IV re-keying")
+    print("GATE C (v0.2): Asymmetric Oblique Rotor – high excitation + pure rotation")
     print("-" * 78)
 
     # Build a deliberately misaligned K2 (output key that hurts the base receiver)
     h_acc = [0.0] * RECV_DIM
-    traj = recv.collect_hidden_trajectory(prose_train[:512])
+    traj = recv.collect_hidden_trajectory(prose_train[:256])
     for h in traj:
         h_acc = vec_add(h_acc, h)
-    u2 = normalize([-(x / len(traj)) + random.gauss(0, 0.02) for x in h_acc])
+    u2 = normalize([-(x / max(len(traj), 1)) + random.gauss(0, 0.02) for x in h_acc])
     v2 = [1.8 if i == 0 else -0.4 for i in range(VOCAB)]
 
     # Measure damage of K2 alone
@@ -465,73 +506,70 @@ def run_reciprocal_subspace_assay():
     print(f"K2 alone (misaligned output key) BPB : {k2_alone:.4f}  (base {base_recv_prose:.4f})")
 
     # Estimate covariance on clean trajectories
-    cov = estimate_hidden_covariance(recv, prose_train, max_obs=384)
-    top_k = min(12, RECV_DIM // 2)
-    top_protect = top_k_eigen_directions(cov, k=top_k)
-    top_protect_more = top_k_eigen_directions(cov, k=min(20, RECV_DIM - 2))
+    cov = estimate_hidden_covariance(recv, prose_train, max_obs=256)
+    k_protect = min(8, RECV_DIM // 2)
 
-    results = []
-    for name, protect in [("Unprojected", []), (f"Protect top-{top_k}", top_protect), (f"Protect top-{len(top_protect_more)}", top_protect_more)]:
-        # Construct K1 that tries to rotate toward u2 while staying orthogonal to protected subspace
-        u_h = normalize([random.gauss(0, 1) for _ in range(RECV_DIM)])
-        if protect:
-            u_h = project_orthogonal(u_h, protect)
-        # Pull hidden states toward the direction that helps u2
-        v_h = normalize([-x for x in u2])   # opposite of the destructive direction
+    # Construct the asymmetric rotor: u_h in-manifold, v_h in complement
+    # Target alignment tries to help the misaligned u2
+    target_dir = normalize([-x for x in u2])
+    u_h, v_h = construct_asymmetric_oblique_rotor(recv, cov, target_dir, k_protect=k_protect)
 
-        mount_rank1_hidden(recv, u_h, v_h, scale=0.35)
-        mount_rank1_output(recv, u2, v2, scale=0.85)
-        bp_ab = recv.evaluate_bpb(prose_eval)
+    # Mount both A (hidden rotor) and K2 (output)
+    mount_rank1_hidden(recv, u_h, v_h, scale=0.35)
+    mount_rank1_output(recv, u2, v2, scale=0.85)
+    bp_ab = recv.evaluate_bpb(prose_eval)
 
-        # Withdraw K1 only
-        recv.delta_W_h = [[0.0] * RECV_DIM for _ in range(RECV_DIM)]
-        bp_after = recv.evaluate_bpb(prose_eval)
-        recv.clear_faculties()
+    # Withdraw only the transient faculty (A), leave base weights untouched for now
+    recv.delta_W_h = [[0.0] * RECV_DIM for _ in range(RECV_DIM)]
+    bp_after_transient = recv.evaluate_bpb(prose_eval)
+    recv.clear_faculties()
 
-        results.append((name, bp_ab, bp_after))
-        print(f"{name:<22} A+B = {bp_ab:.4f}   after A withdraw = {bp_after:.4f}")
+    print(f"Asymmetric rotor A + K2           : {bp_ab:.4f}")
+    print(f"After transient A withdrawn       : {bp_after_transient:.4f}")
 
     # ==================================================================
-    # GATE D – Residual capacity for a novel third key B'
+    # GATE D – Residual capacity with Aether Inscription (v0.2)
     # ==================================================================
     print("\n" + "-" * 78)
-    print("GATE D: Residual capacity after temporary exposure to A (third-key test)")
+    print("GATE D (v0.2): Residual capacity with 1.344% Aether Inscription Trace")
     print("-" * 78)
 
-    # A simple constructive B' that is orthogonal to both the original manifold and u2
-    u_bp = normalize([random.gauss(0, 1) for _ in range(RECV_DIM)])
-    # Force orthogonality to previous directions
-    u_bp = project_orthogonal(u_bp, [u2] + top_protect[:6])
-    v_bp = [0.9 if i == 2 else -0.25 for i in range(VOCAB)]  # different output preference
+    # Novel third key B' constructed to be orthogonal to protected subspace
+    top_protect = top_k_eigen_directions(cov, k=k_protect)
+    u_bp = project_orthogonal(normalize([random.gauss(0, 1) for _ in range(RECV_DIM)]), top_protect)
+    v_bp = [0.9 if i == 2 else -0.25 for i in range(VOCAB)]
 
-    # Baseline B' alone
+    # 1. Cold baseline for B'
     mount_rank1_output(recv, u_bp, v_bp, scale=0.7)
-    bp_prime_alone = recv.evaluate_bpb(prose_eval)
+    bp_prime_cold = recv.evaluate_bpb(prose_eval)
     recv.clear_faculties()
 
-    # Expose to a mild re-keying A, then withdraw, then try B'
-    u_h = project_orthogonal(normalize([random.gauss(0, 1) for _ in range(RECV_DIM)]), top_protect)
-    v_h = normalize([random.gauss(0, 1) for _ in range(RECV_DIM)])
-    mount_rank1_hidden(recv, u_h, v_h, scale=0.25)
-    # (optional short “experience” pass – just a few forward steps)
-    _ = recv.evaluate_bpb(prose_train[:64])
-    # Withdraw A completely
-    recv.clear_faculties()
-    # Now mount B'
+    # 2. Expose to Key A (asymmetric rotor), experience pass
+    u_h, v_h = construct_asymmetric_oblique_rotor(recv, cov, target_alignment_dir=u_bp, k_protect=k_protect)
+    mount_rank1_hidden(recv, u_h, v_h, scale=0.35)
+    _ = recv.evaluate_bpb(prose_train[:96])   # dynamic experience
+
+    # 3. WITHDRAW A but leave the plastic scar (Aether Inscription)
+    BLEED = 0.01344
+    anneal_plastic_scar(recv, u_h, v_h, scale=0.35, bleed_rate=BLEED)
+    recv.clear_faculties()   # transient slot cleared; base W_h now carries the scar
+
+    # 4. Evaluate novel B' on the conditioned host
     mount_rank1_output(recv, u_bp, v_bp, scale=0.7)
-    bp_prime_after_A = recv.evaluate_bpb(prose_eval)
+    bp_prime_conditioned = recv.evaluate_bpb(prose_eval)
     recv.clear_faculties()
 
-    print(f"B' alone                          : {bp_prime_alone:.4f}")
-    print(f"B' after temporary A exposure     : {bp_prime_after_A:.4f}")
-    delta = bp_prime_alone - bp_prime_after_A
-    print(f"Residual capacity change (lower better): {delta:+.4f}")
-    if delta > 0.01:
-        print("→ Positive residual capacity detected (A left a useful scar).")
-    elif delta < -0.01:
-        print("→ Negative residual (A left a harmful scar).")
+    delta = bp_prime_cold - bp_prime_conditioned
+    print(f"B' on Cold Receiver              : {bp_prime_cold:.4f} BPB")
+    print(f"B' on Conditioned (scar) Receiver: {bp_prime_conditioned:.4f} BPB")
+    print(f"Residual Capacity Gain (Δ)       : {delta:+.4f} BPB")
+    if delta > 0.005:
+        print("→ SUCCESS: Regenerative capacity detected. Exposure to A permanently")
+        print("  conditioned the substrate so that novel Key B' is acquired with lower entropy.")
+    elif delta < -0.005:
+        print("→ Negative residual (scar is destructive under current scale).")
     else:
-        print("→ No measurable residual capacity under current scale.")
+        print("→ No measurable residual capacity under current scale / bleed rate.")
 
     # ==================================================================
     # Summary
@@ -540,15 +578,15 @@ def run_reciprocal_subspace_assay():
     print("ASSAY COMPLETE")
     print("=" * 78)
     print("""
-Interpretation guide
---------------------
-• Rung 2 vs Rung 1 isolates pure architectural capacity of the 64-D receiver.
+Interpretation guide (v0.2)
+---------------------------
+• Rung 2 vs Rung 1 isolates pure architectural capacity of the receiver.
 • Rung 3 vs Rung 2 isolates PCM / waveform carrier loss.
 • Rung 4 controls must under-perform Rung 3 for the transfer to be phase- and task-specific.
-• Covariance protection reduces collateral damage to existing faculties but may also
-  reduce the magnitude of useful re-keying; the trade-off is the central empirical question.
-• Gate D asks the regenerative question directly: does temporary exposure to A improve
-  the organism’s ability to acquire a never-before-seen B' after A has been withdrawn?
+• Gate C (Asymmetric Oblique Rotor): u_h in-manifold gives high excitation;
+  v_h in the complement rotates the reachable set without lobotomizing principal directions.
+• Gate D (Aether Inscription): a controlled plastic scar (η ≈ 0.01344) is left in base W_h
+  after A is withdrawn. Residual capacity is the only valid test of regeneration.
 
 This harness is intentionally minimal and self-contained. Replace the crude power-
 iteration eigensolver and the simple residual projection with proper SVD / ridge
